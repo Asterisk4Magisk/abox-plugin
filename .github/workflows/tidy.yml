@@ -1,0 +1,87 @@
+name: Check and Update Upstreams
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: plugin-upstream-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout our repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Test update planner
+        run: python3 -m unittest discover -s scripts -p 'test_check_upstream.py'
+
+      - name: Check stable upstream releases
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/check_upstream.py --repository "$GH_REPO" --plan "$RUNNER_TEMP/plugin-update.json" --output "$GITHUB_OUTPUT"
+
+      - name: Setup Golang
+        if: steps.check.outputs.update == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: vless/go.mod
+          cache-dependency-path: '*/go.sum'
+          check-latest: true
+
+      - name: Apply checked upstream updates
+        if: steps.check.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_upstream.py --apply --plan "$RUNNER_TEMP/plugin-update.json"
+
+      - name: Validate updated plugins
+        if: steps.check.outputs.update == 'true'
+        env:
+          PLAN: ${{ runner.temp }}/plugin-update.json
+        run: |
+          # A moved dependency patch anchor or a failing test aborts before the commit.
+          for plugin in $(jq -r '.plugins[] | select(.update) | .plugin' "$PLAN"); do
+            python3 scripts/build.py test --plugin "$plugin"
+          done
+
+      - name: Commit and push changes
+        if: steps.check.outputs.update == 'true'
+        env:
+          SUMMARY: ${{ steps.check.outputs.summary }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin "$DEFAULT_BRANCH"
+          test "$(git rev-parse "origin/$DEFAULT_BRANCH")" = "$(git rev-parse HEAD)"
+          git add android/gradle.properties sudoku/go.mod sudoku/go.sum vless/go.mod vless/go.sum
+          git commit -m "chore: update plugin upstreams ($SUMMARY)"
+          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+
+      - name: Trigger release build
+        # Also retries a release whose build failed, and releases a plugin-only
+        # version bump: any plugin version that differs from the latest release.
+        if: steps.check.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: gh workflow run main.yml --ref "$DEFAULT_BRANCH" --field release=true

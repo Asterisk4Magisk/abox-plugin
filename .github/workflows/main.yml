@@ -1,0 +1,304 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a release (tagged yyyyMMddHHmm, UTC) if a plugin version changed since the latest release
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.release && 'release' || 'build' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RELEASE: ${{ inputs.release == true }}
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+      RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+      # Pull requests get no secrets; their APKs stay unsigned.
+      SIGN_APKS: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check release request
+        if: env.RELEASE == 'true'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Releases are published from $DEFAULT_BRANCH only."
+            exit 1
+          fi
+
+      - name: Setup Golang
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: vless/go.mod
+          cache-dependency-path: '*/go.sum'
+          check-latest: true
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '26'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          # The legacy `tools` package default no longer exists; the next step
+          # installs the platform, build-tools and NDK the build needs.
+          packages: platform-tools
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          licenses_status="${PIPESTATUS[1]}"
+          set -o pipefail
+          if [ "$licenses_status" -ne 0 ]; then
+            echo "::error::Failed to accept Android SDK licenses."
+            exit "$licenses_status"
+          fi
+
+          compile_sdk="$(sed -n 's/^[[:space:]]*version = release(\([0-9]\+\)).*/\1/p' android/build.gradle.kts | head -n 1)"
+          compile_sdk_minor="$(sed -n 's/^[[:space:]]*minorApiLevel = \([0-9]\+\).*/\1/p' android/build.gradle.kts | head -n 1)"
+          if [ -z "$compile_sdk" ] || [ -z "$compile_sdk_minor" ]; then
+            echo "::error::Unable to read compileSdk from android/build.gradle.kts."
+            exit 1
+          fi
+
+          available_packages="$(sdkmanager --list | awk '{ print $1 }')"
+          platform_package="platforms;android-${compile_sdk}"
+          if ! grep -Fxq "$platform_package" <<< "$available_packages"; then
+            if grep -Fxq "platforms;android-${compile_sdk}.0" <<< "$available_packages"; then
+              platform_package="platforms;android-${compile_sdk}.0"
+            else
+              echo "::error::No Android SDK platform package is available for compileSdk $compile_sdk."
+              exit 1
+            fi
+          fi
+
+          build_tools_package="$(printf '%s\n' "$available_packages" | awk '$1 ~ /^build-tools;[0-9]/ { print $1 }' | sort -V | tail -n 1)"
+          ndk_package="$(printf '%s\n' "$available_packages" | awk '$1 ~ /^ndk;[0-9]/ { print $1 }' | sort -V | tail -n 1)"
+          if [ -z "$build_tools_package" ]; then
+            echo "::error::No Android build-tools package is available from sdkmanager."
+            exit 1
+          fi
+          if [ -z "$ndk_package" ]; then
+            echo "::error::No Android NDK package is available from sdkmanager."
+            exit 1
+          fi
+
+          sdkmanager --install "$platform_package" "platforms;android-${compile_sdk}.${compile_sdk_minor}" "$build_tools_package" "$ndk_package"
+
+          ndk_version="${ndk_package#ndk;}"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+
+      - name: Test plugins
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_check_upstream.py'
+          for plugin in sudoku vless; do
+            python3 scripts/build.py test --plugin "$plugin"
+          done
+
+      - name: Build release APKs
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :sudoku:assembleRelease :sudoku:lintRelease :vless:assembleRelease :vless:lintRelease
+
+      - name: Validate signing secrets
+        if: env.SIGN_APKS == 'true'
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Missing repository secret RELEASE_KEYSTORE_BASE64."
+            exit 1
+          fi
+          if [ -z "${RELEASE_KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Missing repository secret RELEASE_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+          if [ -z "${RELEASE_KEY_ALIAS:-}" ]; then
+            echo "::error::Missing repository secret RELEASE_KEY_ALIAS."
+            exit 1
+          fi
+
+      - name: Sign release APKs
+        if: env.SIGN_APKS == 'true'
+        run: |
+          set -euo pipefail
+
+          keystore_path="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+
+          key_password="${RELEASE_KEY_PASSWORD:-$RELEASE_KEYSTORE_PASSWORD}"
+          export RELEASE_KEYSTORE_PASSWORD
+          export RELEASE_KEY_PASSWORD="$key_password"
+
+          zipalign="$(find "$ANDROID_HOME/build-tools" -type f -name zipalign | sort -V | tail -n 1)"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+
+          if [ -z "$zipalign" ]; then
+            echo "::error::zipalign was not found in Android build-tools."
+            exit 1
+          fi
+          if [ -z "$apksigner" ]; then
+            echo "::error::apksigner was not found in Android build-tools."
+            exit 1
+          fi
+
+          shopt -s nullglob
+          for plugin in sudoku vless; do
+            mkdir -p "signed-apks/$plugin"
+            for apk in "android/$plugin/build/outputs/apk/release/"*.apk; do
+              base_name="$(basename "$apk" .apk)"
+              aligned_apk="$RUNNER_TEMP/${base_name}-aligned.apk"
+              signed_apk="signed-apks/$plugin/${base_name}-signed.apk"
+
+              "$zipalign" -p -f 4 "$apk" "$aligned_apk"
+              "$apksigner" sign \
+                --ks "$keystore_path" \
+                --ks-pass env:RELEASE_KEYSTORE_PASSWORD \
+                --ks-key-alias "$RELEASE_KEY_ALIAS" \
+                --key-pass env:RELEASE_KEY_PASSWORD \
+                --out "$signed_apk" \
+                "$aligned_apk"
+              "$apksigner" verify --verbose "$signed_apk"
+            done
+          done
+          rm -f "$keystore_path"
+
+          if ! find signed-apks -type f -name "*.apk" | grep -q .; then
+            echo "::error::No signed release APKs were produced."
+            exit 1
+          fi
+
+      - name: Collect release APKs
+        run: |
+          set -euo pipefail
+
+          mkdir -p release-artifacts
+          shopt -s nullglob
+          for plugin in sudoku vless; do
+            # Each plugin keeps its own version; asset names carry it.
+            version_name="$(sed -n "s/^${plugin}VersionName=//p" android/gradle.properties)"
+            version_code="$(sed -n "s/^${plugin}VersionCode=//p" android/gradle.properties)"
+            if [ -z "$version_name" ] || [ -z "$version_code" ]; then
+              echo "::error::Missing ${plugin}VersionName or ${plugin}VersionCode in android/gradle.properties."
+              exit 1
+            fi
+
+            if [ "$SIGN_APKS" = "true" ]; then
+              source_dir="signed-apks/$plugin"
+              suffix=""
+            else
+              source_dir="android/$plugin/build/outputs/apk/release"
+              suffix="-unsigned"
+            fi
+
+            count=0
+            for apk in "$source_dir"/*.apk; do
+              file_name="$(basename "$apk")"
+              abi="universal"
+              case "$file_name" in
+                *arm64-v8a*) abi="arm64-v8a" ;;
+                *armeabi-v7a*) abi="armeabi-v7a" ;;
+                *x86_64*) abi="x86_64" ;;
+                *x86*) abi="x86" ;;
+                *universal*) abi="universal" ;;
+              esac
+
+              cp "$apk" "release-artifacts/${plugin}-plugin_${version_name}-${version_code}-${abi}${suffix}.apk"
+              count=$((count + 1))
+            done
+            if [ "$count" -ne 5 ]; then
+              echo "::error::Expected four ABI APKs and one universal APK for $plugin in $source_dir."
+              exit 1
+            fi
+          done
+          ls -lh release-artifacts
+
+      - name: Upload Sudoku plugin APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: sudoku-plugin
+          path: release-artifacts/sudoku-plugin_*.apk
+          if-no-files-found: error
+
+      - name: Upload VLESS plugin APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: vless-plugin
+          path: release-artifacts/vless-plugin_*.apk
+          if-no-files-found: error
+
+      - name: Prepare release
+        if: env.RELEASE == 'true'
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$(date -u +%Y%m%d%H%M)"
+          python3 scripts/check_upstream.py --repository "$GH_REPO" --tag "$tag" \
+            --release-notes release-notes.md --output "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          cat release-notes.md
+
+      - name: Create tag and GitHub Release
+        if: env.RELEASE == 'true' && steps.release.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git fetch origin --tags
+          if git rev-parse -q --verify "refs/tags/$TAG_NAME" >/dev/null; then
+            echo "::error::Tag $TAG_NAME already exists; rerun in a later minute."
+            exit 1
+          fi
+          git tag "$TAG_NAME"
+          git push origin "refs/tags/$TAG_NAME"
+          gh release create "$TAG_NAME" release-artifacts/*.apk \
+            --verify-tag \
+            --title "abox-plugin $TAG_NAME" \
+            --notes-file release-notes.md \
+            --latest
+
+      - name: Skip unchanged release
+        if: env.RELEASE == 'true' && steps.release.outputs.release != 'true'
+        run: echo "::notice::No plugin version changed since the latest release; nothing was published."

@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+# Go
+/*/vendor/
+# Android
+.gradle/
+.kotlin/
+/android/build/
+/android/*/build/
+/android/local.properties
+*.iml
+.idea/
+captures/
+.DS_Store
+# Agent scratch
+/.superpowers/
