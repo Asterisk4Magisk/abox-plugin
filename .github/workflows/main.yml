@@ -69,25 +69,17 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Setup Android SDK
+      - name: Set up Android command-line tools
         uses: android-actions/setup-android@v4
         with:
-          # The legacy `tools` package default no longer exists; the next step
-          # installs the platform, build-tools and NDK the build needs.
-          packages: platform-tools
+          accept-android-sdk-licenses: false
+          packages: ""
 
       - name: Install Android SDK packages
         run: |
           set -euo pipefail
 
-          set +o pipefail
-          yes | sdkmanager --licenses >/dev/null
-          licenses_status="${PIPESTATUS[1]}"
-          set -o pipefail
-          if [ "$licenses_status" -ne 0 ]; then
-            echo "::error::Failed to accept Android SDK licenses."
-            exit "$licenses_status"
-          fi
+          android_sdk=(android --no-metrics --sdk="$ANDROID_HOME" sdk)
 
           compile_sdk="$(sed -n 's/^[[:space:]]*version = release(\([0-9]\+\)).*/\1/p' android/build.gradle.kts | head -n 1)"
           compile_sdk_minor="$(sed -n 's/^[[:space:]]*minorApiLevel = \([0-9]\+\).*/\1/p' android/build.gradle.kts | head -n 1)"
@@ -96,31 +88,31 @@ jobs:
             exit 1
           fi
 
-          available_packages="$(sdkmanager --list | awk '{ print $1 }')"
-          platform_package="platforms;android-${compile_sdk}"
+          available_packages="$("${android_sdk[@]}" list --all | awk '$2 ~ /^[0-9]+(\.[0-9]+)*$/ { print $1 }')"
+          platform_package="platforms/android-${compile_sdk}"
           if ! grep -Fxq "$platform_package" <<< "$available_packages"; then
-            if grep -Fxq "platforms;android-${compile_sdk}.0" <<< "$available_packages"; then
-              platform_package="platforms;android-${compile_sdk}.0"
+            if grep -Fxq "platforms/android-${compile_sdk}.0" <<< "$available_packages"; then
+              platform_package="platforms/android-${compile_sdk}.0"
             else
               echo "::error::No Android SDK platform package is available for compileSdk $compile_sdk."
               exit 1
             fi
           fi
 
-          build_tools_package="$(printf '%s\n' "$available_packages" | awk '$1 ~ /^build-tools;[0-9]/ { print $1 }' | sort -V | tail -n 1)"
-          ndk_package="$(printf '%s\n' "$available_packages" | awk '$1 ~ /^ndk;[0-9]/ { print $1 }' | sort -V | tail -n 1)"
+          build_tools_package="$(printf '%s\n' "$available_packages" | awk '$1 ~ /^build-tools\/[0-9]/ { print $1 }' | sort -V | tail -n 1)"
+          ndk_package="$(printf '%s\n' "$available_packages" | awk '$1 ~ /^ndk\/[0-9]/ { print $1 }' | sort -V | tail -n 1)"
           if [ -z "$build_tools_package" ]; then
-            echo "::error::No Android build-tools package is available from sdkmanager."
+            echo "::error::No Android build-tools package is available from Android CLI."
             exit 1
           fi
           if [ -z "$ndk_package" ]; then
-            echo "::error::No Android NDK package is available from sdkmanager."
+            echo "::error::No Android NDK package is available from Android CLI."
             exit 1
           fi
 
-          sdkmanager --install "$platform_package" "platforms;android-${compile_sdk}.${compile_sdk_minor}" "$build_tools_package" "$ndk_package"
+          "${android_sdk[@]}" install platform-tools "$platform_package" "platforms/android-${compile_sdk}.${compile_sdk_minor}" "$build_tools_package" "$ndk_package"
 
-          ndk_version="${ndk_package#ndk;}"
+          ndk_version="${ndk_package#ndk/}"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
 
