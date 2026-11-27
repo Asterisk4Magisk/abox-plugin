@@ -11,15 +11,14 @@ import (
 	"strings"
 )
 
-// outboundTag is the only outbound in the generated Xray config.
+// outboundTag identifies the default outbound in the generated Xray config.
 const outboundTag = "proxy"
 
 const webSocketEarlyDataHeader = "Sec-WebSocket-Protocol"
 
 // translateOutbound turns the stored node into an Xray vless outbound object.
-// The mapping follows AsteriskNG (features/proxy/server/model/XrayOutbound.kt)
-// so a link produces the same Xray config in both apps. dial, when set,
-// replaces the server address (ROOT mode loopback mapping).
+// The mapping follows AsteriskNG (features/proxy/server/model/XrayOutbound.kt).
+// dial, when set, replaces the server address (ROOT mode loopback mapping).
 func translateOutbound(o Outbound, dial string) (map[string]any, error) {
 	address, port := o.Server, int(o.ServerPort)
 	if dial != "" {
@@ -54,12 +53,21 @@ func translateOutbound(o Outbound, dial string) (map[string]any, error) {
 		}
 		mergeJSON(stream, override)
 	}
-	return map[string]any{
+	outbound := map[string]any{
 		"tag":            outboundTag,
 		"protocol":       "vless",
 		"settings":       settings,
 		"streamSettings": stream,
-	}, nil
+	}
+	network, _ := stream["network"].(string)
+	if method, ok := stream["method"].(string); ok {
+		network = method
+	}
+	if strings.EqualFold(network, "xdrive") {
+		delete(settings, "flow")
+		outbound["mux"] = map[string]any{"enabled": true, "xudpProxyUDP443": "reject"}
+	}
+	return outbound, nil
 }
 
 func streamSettings(o Outbound) (map[string]any, error) {
@@ -106,6 +114,20 @@ func streamSettings(o Outbound) (map[string]any, error) {
 			settings["extra"] = extra
 		}
 		stream["xhttpSettings"] = settings
+	case "xdrive":
+		stream["network"] = "xdrive"
+		settings := map[string]any{"service": "google-drive"}
+		extra, err := jsonObject(transport.Extra)
+		if err != nil {
+			return nil, fmt.Errorf("transport.extra: %w", err)
+		}
+		mergeJSON(settings, extra)
+		putNonEmpty(settings, "service", transport.Service)
+		putNonEmpty(settings, "remoteFolder", transport.RemoteFolder)
+		if len(transport.Secrets) > 0 {
+			settings["secrets"] = transport.Secrets
+		}
+		stream["xdriveSettings"] = settings
 	case "mkcp":
 		stream["network"] = "mkcp"
 		settings := map[string]any{}

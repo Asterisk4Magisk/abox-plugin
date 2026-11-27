@@ -15,9 +15,8 @@ import (
 	"github.com/xtls/xray-core/infra/conf/serial"
 )
 
-// buildXrayConfig assembles the whole Xray config: one SOCKS inbound on
-// Listen (UDP enabled) and the translated vless outbound. No routing: the
-// single outbound takes everything.
+// buildXrayConfig creates a SOCKS inbound and a default VLESS outbound.
+// In ROOT mode XDRIVE storage connections use a second outbound back to BOX.
 func buildXrayConfig(config *Config) (*core.Config, error) {
 	host, portText, err := net.SplitHostPort(config.Listen)
 	if err != nil {
@@ -30,6 +29,25 @@ func buildXrayConfig(config *Config) (*core.Config, error) {
 	outbound, err := translateOutbound(config.Outbound, config.Dial)
 	if err != nil {
 		return nil, err
+	}
+	outbounds := []any{outbound}
+	if config.DialProxy != "" {
+		proxyHost, proxyPortText, err := net.SplitHostPort(config.DialProxy)
+		if err != nil || !net.ParseIP(proxyHost).IsLoopback() {
+			return nil, fmt.Errorf("invalid loopback dial_proxy address %q", config.DialProxy)
+		}
+		proxyPort, err := strconv.Atoi(proxyPortText)
+		if err != nil || proxyPort < 1 || proxyPort > 65535 {
+			return nil, fmt.Errorf("invalid dial_proxy port in %q", config.DialProxy)
+		}
+		const dialProxyTag = "storage-dial"
+		stream := outbound["streamSettings"].(map[string]any)
+		mergeJSON(stream, map[string]any{"sockopt": map[string]any{"dialerProxy": dialProxyTag}})
+		outbounds = append(outbounds, map[string]any{
+			"tag":      dialProxyTag,
+			"protocol": "socks",
+			"settings": map[string]any{"address": proxyHost, "port": proxyPort},
+		})
 	}
 	level, err := xrayLogLevel(config.LogLevel)
 	if err != nil {
@@ -44,7 +62,7 @@ func buildXrayConfig(config *Config) (*core.Config, error) {
 			"protocol": "socks",
 			"settings": map[string]any{"auth": "noauth", "udp": true, "ip": host},
 		}},
-		"outbounds": []any{outbound},
+		"outbounds": outbounds,
 	}
 	content, err := json.Marshal(document)
 	if err != nil {
