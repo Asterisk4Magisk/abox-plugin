@@ -66,6 +66,7 @@ Both plugins read the same config shape:
 | --- | --- |
 | `listen` | Loopback SOCKS5 address. CONNECT becomes a proxied stream; UDP ASSOCIATE is carried over the protocol's UDP path (Sudoku UDP-over-TCP, VLESS XUDP). |
 | `dial` | Optional. Every server connection goes to this address instead, which is the core's loopback mapping inbound. SNI, Host and the handshake still use `outbound.server`. |
+| `dial_proxy` | Optional for VLESS XDRIVE in ROOT mode. The core's loopback SOCKS5 inbound relays connections to the storage service. |
 | `protect_path` | Optional. The core's protect socket (one fd over SCM_RIGHTS, one reply byte). Every server socket is protected before it connects; a rejected protect fails the dial. |
 | `log_level` | `debug`, `info`, `warn` (default), `error` or `silent`, written to stderr. |
 | `outbound` | A sing-box outbound object of the plugin's type. |
@@ -89,6 +90,7 @@ The plugin translates a sing-box `vless` outbound, plus AsteriskBOX's Xray exten
 | `tls.reality` (`public_key`, `short_id`, `spider_x`, `mldsa65_verify`) | `realitySettings` (`password`, `shortId`, `spiderX`, `mldsa65Verify`); fingerprint defaults to `chrome` |
 | `transport` `ws`, `grpc` (`authority`, `multi_mode`), `httpupgrade` | `websocket`, `grpc`, `httpupgrade` |
 | `transport` `xhttp`, `mkcp`, `raw` (extension types) | `xhttp`, `mkcp`, `raw` (with `http` header camouflage) |
+| `transport` `xdrive` (`service`, `remote_folder`, `secrets`, `extra`) | `xdriveSettings`. Explicit fields override `extra`. XDRIVE uses VLESS Encryption and enables Mux.Cool automatically. |
 | `xray_finalmask` (extension) | `streamSettings.finalmask`, deep-merged |
 | `xray_stream_settings` (extension) | deep-merged over the generated `streamSettings` last |
 

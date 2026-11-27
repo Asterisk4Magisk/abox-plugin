@@ -18,6 +18,8 @@ type Config struct {
 	// Dial, when set, replaces the server address for every connection: the
 	// core's loopback mapping inbound (ROOT mode, no protect socket).
 	Dial string `json:"dial,omitempty"`
+	// DialProxy is the core's loopback SOCKS5 inbound for XDRIVE storage connections.
+	DialProxy string `json:"dial_proxy,omitempty"`
 	// ProtectPath is the core's protect socket (VPN mode).
 	ProtectPath string `json:"protect_path,omitempty"`
 	LogLevel    string `json:"log_level,omitempty"`
@@ -90,6 +92,9 @@ type TransportOptions struct {
 	MTU                 int                 `json:"mtu,omitempty"`
 	TTI                 int                 `json:"tti,omitempty"`
 	Seed                string              `json:"seed,omitempty"`
+	Service             string              `json:"service,omitempty"`
+	RemoteFolder        string              `json:"remote_folder,omitempty"`
+	Secrets             Listable            `json:"secrets,omitempty"`
 }
 
 type MultiplexOptions struct {
