@@ -11,7 +11,7 @@ import (
 	"os"
 )
 
-// Config is the file AsteriskBOX writes for one vless outbound.
+// Config describes one VLESS outbound in the configuration file.
 type Config struct {
 	// Listen is the loopback SOCKS5 address the core forwards the outbound to.
 	Listen string `json:"listen"`
@@ -118,19 +118,29 @@ func (l *Listable) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func loadConfig(path string) (*Config, error) {
+func loadConfigs(path string) ([]*Config, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var config Config
-	if err = json.Unmarshal(content, &config); err != nil {
+	var document struct {
+		Proxies []*Config `json:"proxies"`
+	}
+	if err = json.Unmarshal(content, &document); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
-	if err = config.validate(); err != nil {
-		return nil, err
+	if len(document.Proxies) == 0 {
+		return nil, errors.New("config: proxies must contain at least one entry")
 	}
-	return &config, nil
+	for index, node := range document.Proxies {
+		if node == nil {
+			return nil, fmt.Errorf("node %d: config is required", index+1)
+		}
+		if err = node.validate(); err != nil {
+			return nil, fmt.Errorf("node %d: %w", index+1, err)
+		}
+	}
+	return document.Proxies, nil
 }
 
 func (c *Config) validate() error {

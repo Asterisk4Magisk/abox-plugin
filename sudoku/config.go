@@ -116,12 +116,29 @@ func unmarshalOptional(object map[string]json.RawMessage, key string, out any) (
 	return true, json.Unmarshal(raw, out)
 }
 
-func loadConfig(path string) (*Config, error) {
+func loadConfigs(path string) ([]*Config, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return parseConfig(content)
+	var document struct {
+		Proxies []json.RawMessage `json:"proxies"`
+	}
+	if err := json.Unmarshal(content, &document); err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if len(document.Proxies) == 0 {
+		return nil, errors.New("config: proxies must contain at least one entry")
+	}
+	configs := make([]*Config, 0, len(document.Proxies))
+	for index, node := range document.Proxies {
+		config, err := parseConfig(node)
+		if err != nil {
+			return nil, fmt.Errorf("node %d: %w", index+1, err)
+		}
+		configs = append(configs, config)
+	}
+	return configs, nil
 }
 
 func parseConfig(content []byte) (*Config, error) {

@@ -15,7 +15,7 @@ import (
 func writeConfig(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "vless.json")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"proxies":[`+content+`]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -57,10 +57,11 @@ const validConfig = `{
 }`
 
 func TestLoadConfigValid(t *testing.T) {
-	config, err := loadConfig(writeConfig(t, validConfig))
+	configs, err := loadConfigs(writeConfig(t, validConfig))
 	if err != nil {
 		t.Fatal(err)
 	}
+	config := configs[0]
 	if config.Listen != "127.0.0.1:40001" || config.Dial != "127.0.0.1:40002" || config.ProtectPath != "/tmp/protect.sock" {
 		t.Fatalf("envelope = %+v", config)
 	}
@@ -89,10 +90,11 @@ func TestLoadConfigValid(t *testing.T) {
 func TestLoadConfigListable(t *testing.T) {
 	for _, alpn := range []string{`"h2"`, `["h2","http/1.1"]`} {
 		content := strings.Replace(validConfig, `"server_name": "www.example.com",`, `"server_name": "www.example.com", "alpn": `+alpn+`,`, 1)
-		config, err := loadConfig(writeConfig(t, content))
+		configs, err := loadConfigs(writeConfig(t, content))
 		if err != nil {
 			t.Fatalf("alpn %s: %v", alpn, err)
 		}
+		config := configs[0]
 		if len(config.Outbound.TLS.ALPN) == 0 || config.Outbound.TLS.ALPN[0] != "h2" {
 			t.Fatalf("alpn %s parsed as %v", alpn, config.Outbound.TLS.ALPN)
 		}
@@ -117,7 +119,7 @@ func TestLoadConfigRejects(t *testing.T) {
 			if content == validConfig {
 				t.Fatal("test case did not change the config")
 			}
-			_, err := loadConfig(writeConfig(t, content))
+			_, err := loadConfigs(writeConfig(t, content))
 			if err == nil || !strings.Contains(err.Error(), test.field) {
 				t.Fatalf("error = %v, want mention of %q", err, test.field)
 			}

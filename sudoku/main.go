@@ -3,8 +3,8 @@
 
 // Command sudoku-plugin is the AsteriskBOX protocol plugin for Sudoku
 // (https://github.com/SUDOKU-ASCII/sudoku). The core starts it with a config
-// file, then forwards one outbound's TCP and UDP to its loopback SOCKS5
-// listener; the plugin carries them to the Sudoku server.
+// file, then forwards each outbound's TCP and UDP to its loopback SOCKS5
+// listener; the plugin carries them to the corresponding Sudoku server.
 package main
 
 import (
@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"sync"
 	"syscall"
 )
 
@@ -39,7 +40,7 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "sudoku-plugin: missing -c config")
 		return 2
 	}
-	config, err := loadConfig(*configPath)
+	configs, err := loadConfigs(*configPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sudoku-plugin:", err)
 		return 1
@@ -52,37 +53,52 @@ func run(args []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err = serve(ctx, config); err != nil {
+	if err = serve(ctx, configs); err != nil {
 		fmt.Fprintln(os.Stderr, "sudoku-plugin:", err)
 		return 1
 	}
 	return 0
 }
 
-// serve runs until ctx ends or the listener fails.
-func serve(ctx context.Context, config *Config) error {
-	level, _ := parseLogLevel(config.LogLevel)
-	logger := newLogger(level)
-	client, err := newClient(config, logger)
-	if err != nil {
-		return err
+// serve binds every listener before starting the clients and their mux sessions.
+func serve(ctx context.Context, configs []*Config) error {
+	ctx, cancel := context.WithCancel(ctx)
+	servers := make([]*socksServer, 0, len(configs))
+	var listenerLoops sync.WaitGroup
+	defer func() {
+		cancel()
+		for _, server := range servers {
+			_ = server.Close()
+		}
+		listenerLoops.Wait()
+		for _, server := range servers {
+			_ = server.client.Close()
+		}
+	}()
+	for index, config := range configs {
+		level, _ := parseLogLevel(config.LogLevel)
+		logger := newLogger(level)
+		client, err := newClient(config, logger)
+		if err != nil {
+			return fmt.Errorf("node %d: %w", index+1, err)
+		}
+		server, err := listenSocks(ctx, config.Listen, client, logger)
+		if err != nil {
+			_ = client.Close()
+			return fmt.Errorf("node %d: %w", index+1, err)
+		}
+		servers = append(servers, server)
 	}
-	defer client.Close()
-	server, err := listenSocks(ctx, config.Listen, client, logger)
-	if err != nil {
-		return err
+	errs := make(chan error, len(servers))
+	for _, server := range servers {
+		server.client.start(ctx)
+		server.logger.Info("socks listening on ", server.Addr(), ", server ", server.client.base.ServerAddress)
+		listenerLoops.Go(func() { errs <- server.serve() })
 	}
-	client.start(ctx)
-	logger.Info("socks listening on ", server.Addr(), ", server ", client.base.ServerAddress)
-
-	errs := make(chan error, 1)
-	go func() { errs <- server.serve() }()
 	select {
 	case <-ctx.Done():
-		_ = server.Close()
-		<-errs
 		return nil
-	case err = <-errs:
+	case err := <-errs:
 		return err
 	}
 }

@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -13,35 +14,45 @@ import (
 )
 
 var (
-	activeProtectPath atomic.Pointer[string]
-	registerOnce      sync.Once
-	registerErr       error
+	activeProtection atomic.Pointer[protectConfig]
+	registerOnce     sync.Once
+	registerErr      error
 )
 
-// registerProtect hands every socket Xray dials to the core's protect socket
-// before it connects, so VPN-mode traffic to the server bypasses the tunnel.
-// Xray controllers cannot be removed once added, so one controller reads the
-// current path; an empty path turns protection off.
-func registerProtect(path string) error {
+type protectConfig struct {
+	path     string
+	mappings map[string]bool
+}
+
+// registerProtect protects direct server sockets. Loopback mapping listeners
+// belong to BOX, which handles the upstream dial for those nodes.
+func registerProtect(path string, mappedAddresses ...string) error {
 	if path == "" {
-		activeProtectPath.Store(nil)
+		activeProtection.Store(nil)
 		return nil
 	}
-	activeProtectPath.Store(&path)
+	protection := &protectConfig{path: path, mappings: make(map[string]bool)}
+	for _, address := range mappedAddresses {
+		host, port, err := net.SplitHostPort(address)
+		if ip := net.ParseIP(host); err == nil && ip.IsLoopback() {
+			protection.mappings[net.JoinHostPort(ip.String(), port)] = true
+		}
+	}
+	activeProtection.Store(protection)
 	registerOnce.Do(func() {
 		registerErr = internet.RegisterDialerController(protectControl)
 	})
 	return registerErr
 }
 
-func protectControl(_, _ string, conn syscall.RawConn) error {
-	path := activeProtectPath.Load()
-	if path == nil {
+func protectControl(_, address string, conn syscall.RawConn) error {
+	protection := activeProtection.Load()
+	if protection == nil || protection.mappings[address] {
 		return nil
 	}
 	var protectErr error
 	if err := conn.Control(func(fd uintptr) {
-		protectErr = protectSocket(*path, int(fd))
+		protectErr = protectSocket(protection.path, int(fd))
 	}); err != nil {
 		return err
 	}
