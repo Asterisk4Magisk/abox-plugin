@@ -15,54 +15,57 @@ import (
 	"github.com/xtls/xray-core/infra/conf/serial"
 )
 
-// buildXrayConfig creates a SOCKS inbound and a default VLESS outbound.
-// In ROOT mode XDRIVE storage connections use a second outbound back to BOX.
-func buildXrayConfig(config *Config) (*core.Config, error) {
-	host, portText, err := net.SplitHostPort(config.Listen)
-	if err != nil {
-		return nil, fmt.Errorf("invalid listen address %q: %w", config.Listen, err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil || port < 1 || port > 65535 {
-		return nil, fmt.Errorf("invalid listen port in %q", config.Listen)
-	}
-	outbound, err := translateOutbound(config.Outbound, config.Dial)
+// buildXrayConfig routes each SOCKS listener to its own VLESS outbound.
+func buildXrayConfig(configs ...*Config) (*core.Config, error) {
+	level, err := xrayLogLevel(configs[0].LogLevel)
 	if err != nil {
 		return nil, err
 	}
-	outbounds := []any{outbound}
-	if config.DialProxy != "" {
-		proxyHost, proxyPortText, err := net.SplitHostPort(config.DialProxy)
-		if err != nil || !net.ParseIP(proxyHost).IsLoopback() {
-			return nil, fmt.Errorf("invalid loopback dial_proxy address %q", config.DialProxy)
+	inbounds := make([]any, 0, len(configs))
+	outbounds := make([]any, 0, len(configs))
+	rules := make([]any, 0, len(configs))
+	for index, config := range configs {
+		host, portText, err := net.SplitHostPort(config.Listen)
+		if err != nil {
+			return nil, fmt.Errorf("node %d: invalid listen address %q: %w", index+1, config.Listen, err)
 		}
-		proxyPort, err := strconv.Atoi(proxyPortText)
-		if err != nil || proxyPort < 1 || proxyPort > 65535 {
-			return nil, fmt.Errorf("invalid dial_proxy port in %q", config.DialProxy)
+		port, err := strconv.Atoi(portText)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, fmt.Errorf("node %d: invalid listen port in %q", index+1, config.Listen)
 		}
-		const dialProxyTag = "storage-dial"
-		stream := outbound["streamSettings"].(map[string]any)
-		mergeJSON(stream, map[string]any{"sockopt": map[string]any{"dialerProxy": dialProxyTag}})
-		outbounds = append(outbounds, map[string]any{
-			"tag":      dialProxyTag,
-			"protocol": "socks",
-			"settings": map[string]any{"address": proxyHost, "port": proxyPort},
-		})
-	}
-	level, err := xrayLogLevel(config.LogLevel)
-	if err != nil {
-		return nil, err
-	}
-	document := map[string]any{
-		"log": map[string]any{"loglevel": level, "access": "none"},
-		"inbounds": []any{map[string]any{
-			"tag":      "socks",
+		outbound, err := translateOutbound(config.Outbound, config.Dial)
+		if err != nil {
+			return nil, fmt.Errorf("node %d: %w", index+1, err)
+		}
+		suffix := strconv.Itoa(index + 1)
+		inboundTag := "socks-" + suffix
+		proxyTag := outboundTag + "-" + suffix
+		outbound["tag"] = proxyTag
+		inbounds = append(inbounds, map[string]any{
+			"tag":      inboundTag,
 			"listen":   host,
 			"port":     port,
 			"protocol": "socks",
 			"settings": map[string]any{"auth": "noauth", "udp": true, "ip": host},
-		}},
+		})
+		outbounds = append(outbounds, outbound)
+		rules = append(rules, map[string]any{
+			"type": "field", "inboundTag": []string{inboundTag}, "outboundTag": proxyTag,
+		})
+		if config.DialProxy != "" {
+			// XDRIVE storage connections go back to BOX through this node's SOCKS mapping.
+			storage, err := storageDialOutbound(outbound, config.DialProxy, "storage-dial-"+suffix)
+			if err != nil {
+				return nil, fmt.Errorf("node %d: %w", index+1, err)
+			}
+			outbounds = append(outbounds, storage)
+		}
+	}
+	document := map[string]any{
+		"log":       map[string]any{"loglevel": level, "access": "none"},
+		"inbounds":  inbounds,
 		"outbounds": outbounds,
+		"routing":   map[string]any{"rules": rules},
 	}
 	content, err := json.Marshal(document)
 	if err != nil {
@@ -79,14 +82,42 @@ func buildXrayConfig(config *Config) (*core.Config, error) {
 	return built, nil
 }
 
-// newInstance builds and starts Xray for config. The protect socket, when
-// set, applies to every socket Xray dials from then on.
-func newInstance(config *Config) (*core.Instance, error) {
-	built, err := buildXrayConfig(config)
+func storageDialOutbound(outbound map[string]any, address, tag string) (map[string]any, error) {
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return nil, fmt.Errorf("invalid loopback dial_proxy address %q", address)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("invalid dial_proxy port in %q", address)
+	}
+	stream := outbound["streamSettings"].(map[string]any)
+	mergeJSON(stream, map[string]any{"sockopt": map[string]any{"dialerProxy": tag}})
+	return map[string]any{
+		"tag":      tag,
+		"protocol": "socks",
+		"settings": map[string]any{"address": host, "port": port},
+	}, nil
+}
+
+func newInstance(configs ...*Config) (*core.Instance, error) {
+	built, err := buildXrayConfig(configs...)
 	if err != nil {
 		return nil, err
 	}
-	if err = registerProtect(config.ProtectPath); err != nil {
+	var protectPath string
+	var mappedAddresses []string
+	for _, config := range configs {
+		if config.ProtectPath == "" {
+			mappedAddresses = append(mappedAddresses, config.Dial, config.DialProxy)
+			continue
+		}
+		if protectPath != "" && protectPath != config.ProtectPath {
+			return nil, fmt.Errorf("VLESS nodes must use the same protect socket")
+		}
+		protectPath = config.ProtectPath
+	}
+	if err = registerProtect(protectPath, mappedAddresses...); err != nil {
 		return nil, err
 	}
 	instance, err := core.New(built)

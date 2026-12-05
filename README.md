@@ -50,15 +50,18 @@ lib<plugin>.so -c <config.json>
 lib<plugin>.so -version
 ```
 
-Both plugins read the same config shape:
+Both plugins take a `proxies` array with at least one entry. BOX starts one process per plugin with one local SOCKS listener per entry. Update BOX and its plugin APKs together for this configuration change.
 
 ```json
 {
-  "listen": "127.0.0.1:40001",
-  "dial": "127.0.0.1:40002",
-  "protect_path": "/data/.../plugin-vpn/protect.sock",
-  "log_level": "warn",
-  "outbound": { "type": "vless", "server": "example.com", "server_port": 443, "uuid": "..." }
+  "proxies": [
+    {
+      "listen": "127.0.0.1:40001",
+      "dial": "127.0.0.1:40002",
+      "log_level": "warn",
+      "outbound": { "type": "vless", "server": "example.com", "server_port": 443, "uuid": "..." }
+    }
+  ]
 }
 ```
 
@@ -67,8 +70,8 @@ Both plugins read the same config shape:
 | `listen` | Loopback SOCKS5 address. CONNECT becomes a proxied stream; UDP ASSOCIATE is carried over the protocol's UDP path (Sudoku UDP-over-TCP, VLESS XUDP). |
 | `dial` | Optional. Every server connection goes to this address instead, which is the core's loopback mapping inbound. SNI, Host and the handshake still use `outbound.server`. |
 | `dial_proxy` | Optional for VLESS XDRIVE in ROOT mode. The core's loopback SOCKS5 inbound relays connections to the storage service. |
-| `protect_path` | Optional. The core's protect socket (one fd over SCM_RIGHTS, one reply byte). Every server socket is protected before it connects; a rejected protect fails the dial. |
-| `log_level` | `debug`, `info`, `warn` (default), `error` or `silent`, written to stderr. |
+| `protect_path` | Optional for nodes that dial the server directly in VPN mode. Direct VLESS nodes share the same protect socket. A rejected protect fails the dial. |
+| `log_level` | `debug`, `info`, `warn` (default), `error` or `silent`, written to stderr. VLESS uses the first entry's level for the shared Xray instance. |
 | `outbound` | A sing-box outbound object of the plugin's type. |
 
 The process exits 0 on SIGTERM or SIGINT, 1 on a config or start error, and 2 on bad arguments. Proxy environment variables are cleared at start.

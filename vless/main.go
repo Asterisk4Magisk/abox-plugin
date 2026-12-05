@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0
 
 // Command vless-plugin is the AsteriskBOX VLESS plugin built on Xray-core.
-// The core starts it with a config file, then forwards one vless outbound's
-// TCP and UDP to its loopback SOCKS5 listener; Xray carries them to the
-// server. AsteriskBOX uses it when VLESS is switched to the Xray plugin.
+// The core forwards each VLESS outbound's TCP and UDP to its loopback SOCKS5
+// listener; one Xray instance carries them to the corresponding servers.
 package main
 
 import (
@@ -40,7 +39,7 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "vless-plugin: missing -c config")
 		return 2
 	}
-	config, err := loadConfig(*configPath)
+	configs, err := loadConfigs(*configPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vless-plugin:", err)
 		return 1
@@ -53,7 +52,7 @@ func run(args []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	instance, err := newInstance(config)
+	instance, err := newInstance(configs...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vless-plugin:", err)
 		return 1
