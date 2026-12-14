@@ -51,6 +51,13 @@ func translateOutbound(o Outbound, dial string) (map[string]any, error) {
 		if err = json.Unmarshal(o.XrayStreamSettings, &override); err != nil {
 			return nil, fmt.Errorf("xray_stream_settings: %w", err)
 		}
+		// A legacy override can still select the transport via "network".
+		if network, ok := override["network"]; ok {
+			if _, hasMethod := override["method"]; !hasMethod {
+				override["method"] = network
+			}
+			delete(override, "network")
+		}
 		mergeJSON(stream, override)
 	}
 	outbound := map[string]any{
@@ -59,10 +66,7 @@ func translateOutbound(o Outbound, dial string) (map[string]any, error) {
 		"settings":       settings,
 		"streamSettings": stream,
 	}
-	network, _ := stream["network"].(string)
-	if method, ok := stream["method"].(string); ok {
-		network = method
-	}
+	network, _ := stream["method"].(string)
 	if strings.EqualFold(network, "xdrive") {
 		delete(settings, "flow")
 		outbound["mux"] = map[string]any{"enabled": true, "xudpProxyUDP443": "reject"}
@@ -78,17 +82,17 @@ func streamSettings(o Outbound) (map[string]any, error) {
 	stream := map[string]any{}
 	switch transport.Type {
 	case "", "raw", "tcp":
-		stream["network"] = "raw"
+		stream["method"] = "raw"
 		putRawSettings(stream, transport)
 	case "ws":
-		stream["network"] = "websocket"
+		stream["method"] = "websocket"
 		settings, err := webSocketSettings(transport)
 		if err != nil {
 			return nil, err
 		}
 		stream["wsSettings"] = settings
 	case "grpc":
-		stream["network"] = "grpc"
+		stream["method"] = "grpc"
 		settings := map[string]any{}
 		putNonEmpty(settings, "serviceName", transport.ServiceName)
 		putNonEmpty(settings, "authority", transport.Authority)
@@ -97,13 +101,13 @@ func streamSettings(o Outbound) (map[string]any, error) {
 		}
 		stream["grpcSettings"] = settings
 	case "httpupgrade":
-		stream["network"] = "httpupgrade"
+		stream["method"] = "httpupgrade"
 		settings := map[string]any{}
 		putNonEmpty(settings, "path", transport.Path)
 		putHostAndHeaders(settings, transport)
 		stream["httpupgradeSettings"] = settings
 	case "xhttp":
-		stream["network"] = "xhttp"
+		stream["method"] = "xhttp"
 		settings := map[string]any{}
 		putNonEmpty(settings, "path", transport.Path)
 		putNonEmpty(settings, "host", firstValue(transport.Host))
@@ -115,7 +119,7 @@ func streamSettings(o Outbound) (map[string]any, error) {
 		}
 		stream["xhttpSettings"] = settings
 	case "xdrive":
-		stream["network"] = "xdrive"
+		stream["method"] = "xdrive"
 		settings := map[string]any{"service": "google-drive"}
 		extra, err := jsonObject(transport.Extra)
 		if err != nil {
@@ -129,7 +133,7 @@ func streamSettings(o Outbound) (map[string]any, error) {
 		}
 		stream["xdriveSettings"] = settings
 	case "mkcp":
-		stream["network"] = "mkcp"
+		stream["method"] = "mkcp"
 		settings := map[string]any{}
 		if transport.MTU > 0 {
 			settings["mtu"] = transport.MTU
@@ -138,7 +142,9 @@ func streamSettings(o Outbound) (map[string]any, error) {
 			settings["tti"] = transport.TTI
 		}
 		stream["kcpSettings"] = settings
-		stream["finalmask"] = map[string]any{"udp": kcpFinalMask(transport)}
+		if (transport.HeaderType != "" && !strings.EqualFold(transport.HeaderType, "none")) || transport.Seed != "" {
+			stream["finalmask"] = map[string]any{"udp": kcpFinalMask(transport)}
+		}
 	case "http", "quic":
 		return nil, fmt.Errorf("Xray does not support the %s transport; use XHTTP instead", transport.Type)
 	default:
@@ -266,11 +272,10 @@ func putHostAndHeaders(settings map[string]any, transport *TransportOptions) {
 	}
 }
 
-// kcpFinalMask follows NG's putKcpFinalMask: Xray dropped the per-kind mKCP
-// headers; "mkcp-legacy" selects the header by name, then a second mask
-// carries the seed (AES-128-GCM when set, the original obfuscation when not).
+// Legacy clients send separate fields. FinalMask applies the security layer
+// first, then the outer packet header.
 func kcpFinalMask(transport *TransportOptions) []any {
-	var masks []any
+	masks := []any{kcpLegacyMask("", transport.Seed)}
 	headerType := strings.ToLower(strings.TrimSpace(transport.HeaderType))
 	if headerType != "" && headerType != "none" {
 		value := ""
@@ -282,7 +287,7 @@ func kcpFinalMask(transport *TransportOptions) []any {
 		}
 		masks = append(masks, kcpLegacyMask(headerType, value))
 	}
-	return append(masks, kcpLegacyMask("", transport.Seed))
+	return masks
 }
 
 func kcpLegacyMask(header, value string) map[string]any {

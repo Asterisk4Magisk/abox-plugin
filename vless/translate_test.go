@@ -53,73 +53,73 @@ func TestTranslate(t *testing.T) {
 	}{
 		{
 			name:   "raw",
-			stream: `{"network":"raw"}`,
+			stream: `{"method":"raw"}`,
 		},
 		{
 			name:    "raw http header",
 			members: `"transport":{"type":"raw","header_type":"http","host":"x.com,y.com","path":"/a,/b"}`,
-			stream:  `{"network":"raw","rawSettings":{"header":{"type":"http","request":{"path":["/a","/b"],"headers":{"Host":["x.com","y.com"]}}}}}`,
+			stream:  `{"method":"raw","rawSettings":{"header":{"type":"http","request":{"path":["/a","/b"],"headers":{"Host":["x.com","y.com"]}}}}}`,
 		},
 		{
 			name: "ws tls",
 			members: `"tls":{"enabled":true,"server_name":"sni.com","alpn":["h2","http/1.1"],"utls":{"enabled":true,"fingerprint":"chrome"},` +
 				`"ech":{"enabled":true,"config":["AEX+DQ"]},"certificate_server_name":"vcn.com","pinned_peer_cert_sha256":"abcd"},` +
 				`"transport":{"type":"ws","path":"/ws","headers":{"Host":"h.com","X-A":"1"},"max_early_data":2048,"early_data_header_name":"Sec-WebSocket-Protocol"}`,
-			stream: `{"network":"websocket","security":"tls",` +
+			stream: `{"method":"websocket","security":"tls",` +
 				`"tlsSettings":{"serverName":"sni.com","fingerprint":"chrome","alpn":["h2","http/1.1"],"echConfigList":"AEX+DQ","pinnedPeerCertSha256":"abcd","verifyPeerCertByName":"vcn.com"},` +
 				`"wsSettings":{"path":"/ws?ed=2048","host":"h.com","headers":{"X-A":"1"}}}`,
 		},
 		{
 			name:    "grpc multi",
 			members: `"transport":{"type":"grpc","service_name":"svc","authority":"a.com","multi_mode":true}`,
-			stream:  `{"network":"grpc","grpcSettings":{"serviceName":"svc","authority":"a.com","multiMode":true}}`,
+			stream:  `{"method":"grpc","grpcSettings":{"serviceName":"svc","authority":"a.com","multiMode":true}}`,
 		},
 		{
 			name:    "httpupgrade",
 			members: `"transport":{"type":"httpupgrade","path":"/up","host":"h.com","headers":{"X-B":"2"}}`,
-			stream:  `{"network":"httpupgrade","httpupgradeSettings":{"path":"/up","host":"h.com","headers":{"X-B":"2"}}}`,
+			stream:  `{"method":"httpupgrade","httpupgradeSettings":{"path":"/up","host":"h.com","headers":{"X-B":"2"}}}`,
 		},
 		{
 			name:    "xhttp",
 			members: `"transport":{"type":"xhttp","path":"/split","host":"cdn.com","mode":"stream-one","extra":{"xPaddingBytes":"100-1000"}}`,
-			stream:  `{"network":"xhttp","xhttpSettings":{"path":"/split","host":"cdn.com","mode":"stream-one","extra":{"xPaddingBytes":"100-1000"}}}`,
+			stream:  `{"method":"xhttp","xhttpSettings":{"path":"/split","host":"cdn.com","mode":"stream-one","extra":{"xPaddingBytes":"100-1000"}}}`,
 		},
 		{
 			name:    "mkcp",
 			members: `"transport":{"type":"mkcp","header_type":"wechat-video","seed":"s","mtu":1350,"tti":20}`,
-			stream: `{"network":"mkcp","kcpSettings":{"mtu":1350,"tti":20},"finalmask":{"udp":[` +
-				`{"type":"mkcp-legacy","settings":{"header":"wechat"}},{"type":"mkcp-legacy","settings":{"value":"s"}}]}}`,
+			stream: `{"method":"mkcp","kcpSettings":{"mtu":1350,"tti":20},"finalmask":{"udp":[` +
+				`{"type":"mkcp-legacy","settings":{"value":"s"}},{"type":"mkcp-legacy","settings":{"header":"wechat"}}]}}`,
 		},
 		{
 			name:    "mkcp dns header",
 			members: `"transport":{"type":"mkcp","header_type":"dns","host":"q.example"}`,
-			stream: `{"network":"mkcp","kcpSettings":{},"finalmask":{"udp":[` +
-				`{"type":"mkcp-legacy","settings":{"header":"dns","value":"q.example"}},{"type":"mkcp-legacy"}]}}`,
+			stream: `{"method":"mkcp","kcpSettings":{},"finalmask":{"udp":[` +
+				`{"type":"mkcp-legacy"},{"type":"mkcp-legacy","settings":{"header":"dns","value":"q.example"}}]}}`,
 		},
 		{
 			name: "reality vision",
 			members: `"flow":"xtls-rprx-vision","tls":{"enabled":true,"server_name":"www.apple.com",` +
 				`"reality":{"enabled":true,"public_key":"pbk","short_id":"0123","spider_x":"/x","mldsa65_verify":"pqv"}}`,
 			settings: `{"address":"example.com","port":443,"id":"` + testUUID + `","encryption":"none","flow":"xtls-rprx-vision"}`,
-			stream: `{"network":"raw","security":"reality","realitySettings":{"serverName":"www.apple.com","fingerprint":"chrome",` +
+			stream: `{"method":"raw","security":"reality","realitySettings":{"serverName":"www.apple.com","fingerprint":"chrome",` +
 				`"password":"pbk","shortId":"0123","mldsa65Verify":"pqv","spiderX":"/x"}}`,
 		},
 		{
 			name:     "vless encryption",
 			members:  `"encryption":"mlkem768x25519plus.native.0rtt.abc"`,
 			settings: `{"address":"example.com","port":443,"id":"` + testUUID + `","encryption":"mlkem768x25519plus.native.0rtt.abc"}`,
-			stream:   `{"network":"raw"}`,
+			stream:   `{"method":"raw"}`,
 		},
 		{
 			name:    "finalmask merges into mkcp",
 			members: `"transport":{"type":"mkcp"},"xray_finalmask":{"tcp":[{"type":"fragment"}]}`,
-			stream:  `{"network":"mkcp","kcpSettings":{},"finalmask":{"udp":[{"type":"mkcp-legacy"}],"tcp":[{"type":"fragment"}]}}`,
+			stream:  `{"method":"mkcp","kcpSettings":{},"finalmask":{"tcp":[{"type":"fragment"}]}}`,
 		},
 		{
 			name: "stream settings override",
 			members: `"transport":{"type":"ws","path":"/ws"},` +
 				`"xray_stream_settings":{"sockopt":{"tcpFastOpen":true},"wsSettings":{"heartbeatPeriod":30,"path":"/over"}}`,
-			stream: `{"network":"websocket","wsSettings":{"path":"/over","heartbeatPeriod":30},"sockopt":{"tcpFastOpen":true}}`,
+			stream: `{"method":"websocket","wsSettings":{"path":"/over","heartbeatPeriod":30},"sockopt":{"tcpFastOpen":true}}`,
 		},
 	}
 	for _, test := range cases {
