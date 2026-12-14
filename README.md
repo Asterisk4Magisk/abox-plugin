@@ -5,7 +5,7 @@ Protocol plugins for [AsteriskBOX](https://github.com/Asterisk4Magisk/AsteriskBO
 | Plugin | Plugin id | Outbound | Implementation |
 | --- | --- | --- | --- |
 | Sudoku | `sudoku-plugin` | `sudoku` (plugin only) | `transport/sudoku` from [SUDOKU-ASCII/sudoku-sing-box](https://github.com/SUDOKU-ASCII/sudoku-sing-box) |
-| VLESS (Xray) | `vless-plugin` | `vless` (optional, switched on in BOX's plugin settings) | [XTLS/Xray-core](https://github.com/XTLS/Xray-core) |
+| VLESS (Xray) | `vless-plugin` | `vless` (optional) | [XTLS/Xray-core](https://github.com/XTLS/Xray-core) |
 
 Each plugin's version is the upstream release it builds, kept in `android/gradle.properties` (see [Versions and releases](#versions-and-releases)).
 
