@@ -68,8 +68,8 @@ func translateOutbound(o Outbound, dial string) (map[string]any, error) {
 	}
 	network, _ := stream["method"].(string)
 	if strings.EqualFold(network, "xdrive") {
+		// Xray enables native VLESS multiplexing for XDRIVE and rejects Flow.
 		delete(settings, "flow")
-		outbound["mux"] = map[string]any{"enabled": true, "xudpProxyUDP443": "reject"}
 	}
 	return outbound, nil
 }
