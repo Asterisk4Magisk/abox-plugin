@@ -50,7 +50,7 @@ lib<plugin>.so -c <config.json>
 lib<plugin>.so -version
 ```
 
-Both plugins take a `proxies` array with at least one entry. BOX starts one process per plugin with one local SOCKS listener per entry. Update BOX and its plugin APKs together for this configuration change.
+Both plugins take a `proxies` array with at least one entry. BOX starts one process per plugin with one local SOCKS listener per entry.
 
 ```json
 {
@@ -67,7 +67,7 @@ Both plugins take a `proxies` array with at least one entry. BOX starts one proc
 
 | Field | Meaning |
 | --- | --- |
-| `listen` | Loopback SOCKS5 address. CONNECT becomes a proxied stream; UDP ASSOCIATE is carried over the protocol's UDP path (Sudoku UDP-over-TCP, VLESS XUDP). |
+| `listen` | Loopback SOCKS5 address. CONNECT opens a proxied stream. UDP ASSOCIATE uses Sudoku UDP-over-TCP or Xray's VLESS UDP handling. |
 | `dial` | Optional. Every server connection goes to this address instead, which is the core's loopback mapping inbound. SNI, Host and the handshake still use `outbound.server`. |
 | `dial_proxy` | Optional for VLESS XDRIVE in ROOT mode. The core's loopback SOCKS5 inbound relays connections to the storage service. |
 | `protect_path` | Optional for nodes that dial the server directly in VPN mode. Direct VLESS nodes share the same protect socket. A rejected protect fails the dial. |
@@ -93,18 +93,20 @@ The plugin translates a sing-box `vless` outbound, plus AsteriskBOX's Xray exten
 | `tls.reality` (`public_key`, `short_id`, `spider_x`, `mldsa65_verify`) | `realitySettings` (`password`, `shortId`, `spiderX`, `mldsa65Verify`); fingerprint defaults to `chrome` |
 | `transport` `ws`, `grpc` (`authority`, `multi_mode`), `httpupgrade` | `websocket`, `grpc`, `httpupgrade` |
 | `transport` `xhttp`, `mkcp`, `raw` (extension types) | `xhttp`, `mkcp`, `raw` (with `http` header camouflage) |
-| `transport` `xdrive` (`service`, `remote_folder`, `secrets`, `extra`) | `xdriveSettings`. Explicit fields override `extra`. XDRIVE uses VLESS Encryption and enables Mux.Cool automatically. |
+| `transport` `xdrive` (`service`, `remote_folder`, `secrets`, `extra`) | `xdriveSettings`. Explicit fields override `extra`. XDRIVE requires VLESS Encryption. The plugin omits `flow` and Xray enables native VLESS multiplexing automatically. |
 | `xray_finalmask` (extension) | `streamSettings.finalmask`, deep-merged |
 | `xray_stream_settings` (extension) | deep-merged over the generated `streamSettings` last |
 
+For Google Drive and S3, Xray dials `server` and `server_port` unless `xray_stream_settings.address` overrides the destination. Template requests use the hosts in their URLs by default.
+
 Not supported, with an error at start:
 
-- `tls.insecure`: Xray v26 removed `allowInsecure`. Pin the certificate with `tls.pinned_peer_cert_sha256` instead.
+- `tls.insecure`. Pin the certificate with `tls.pinned_peer_cert_sha256` instead.
 - `transport` `http` and `quic`: Xray has no such transports. Use XHTTP.
-- `multiplex`: use XUDP (always on for UDP) or XHTTP multiplexing.
+- sing-box `multiplex`. Leave it disabled even when Xray enables native VLESS multiplexing for XDRIVE.
 - Plaintext VLESS (no TLS, no REALITY, `encryption` `none`) to a public IP or domain: Xray refuses this config. It is allowed only for private addresses.
 
-`packet_encoding` is ignored, because Xray always uses XUDP.
+The plugin ignores `packet_encoding`. Xray selects the UDP encoding.
 
 ## Versions and releases
 
