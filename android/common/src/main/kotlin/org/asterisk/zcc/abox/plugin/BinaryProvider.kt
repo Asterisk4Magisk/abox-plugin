@@ -34,12 +34,12 @@ class BinaryProvider : ContentProvider() {
 
     override fun attachInfo(context: Context, info: ProviderInfo) {
         // Provider metadata is only populated when it is requested explicitly.
-        @Suppress("DEPRECATION")
         val metadata = context.packageManager
             .getProviderInfo(ComponentName(context, javaClass), PackageManager.GET_META_DATA)
             .metaData
-        pluginPath = checkNotNull(metadata?.getString(METADATA_ID)) { "missing $METADATA_ID" }
-        executableName = checkNotNull(metadata?.getString(METADATA_EXECUTABLE)) { "missing $METADATA_EXECUTABLE" }
+        checkNotNull(metadata) { "missing provider metadata" }
+        pluginPath = checkNotNull(metadata.getString(METADATA_ID)) { "missing $METADATA_ID" }
+        executableName = checkNotNull(metadata.getString(METADATA_EXECUTABLE)) { "missing $METADATA_EXECUTABLE" }
         super.attachInfo(context, info)
     }
 
