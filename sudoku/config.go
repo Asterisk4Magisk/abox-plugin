@@ -4,20 +4,18 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"os"
-	"strings"
 )
 
 // Config is the file the app writes for one plugin process.
 type Config struct {
 	// Listen is the loopback SOCKS5 address the core connects to.
 	Listen string `json:"listen"`
-	// Dial, when set, replaces the TCP address of every server connection
+	// Dial, when set, replaces the TCP and UDP address of every server connection
 	// (the core's loopback mapping inbound). Host header, SNI and the Sudoku
 	// handshake still use the real server from Outbound.
 	Dial string `json:"dial,omitempty"`
@@ -26,94 +24,44 @@ type Config struct {
 	ProtectPath string `json:"protect_path,omitempty"`
 	// LogLevel is one of debug, info, warn, error, silent. Default warn.
 	LogLevel string `json:"log_level,omitempty"`
-	// Outbound is a sing-box `sudoku` outbound as SUDOKU-ASCII/sudoku-sing-box
-	// reads it; unknown fields (tag, detour, ...) are ignored.
+	// Outbound describes one Sudoku proxy. A server_key selects v2.
 	Outbound OutboundOptions `json:"outbound"`
 }
 
 type HTTPMaskOptions struct {
-	Disable   bool   `json:"disable"`
-	Mode      string `json:"mode,omitempty"`
-	TLS       bool   `json:"tls,omitempty"`
-	Host      string `json:"host,omitempty"`
-	PathRoot  string `json:"path_root,omitempty"`
-	Multiplex string `json:"multiplex,omitempty"`
+	Disable  bool   `json:"disable"`
+	Mode     string `json:"mode,omitempty"`
+	TLS      bool   `json:"tls,omitempty"`
+	Host     string `json:"host,omitempty"`
+	PathRoot string `json:"path_root,omitempty"`
 }
 
 type ReverseOptions struct {
 	Routes []json.RawMessage `json:"routes,omitempty"`
 }
 
-// OutboundOptions mirrors option.SudokuOutboundOptions of sudoku-sing-box.
+type HTTPHTOptions struct {
+	Enable bool   `json:"enable"`
+	Host   string `json:"host,omitempty"`
+}
+
+// A server_key selects v2, where key is the user private key.
 type OutboundOptions struct {
 	Server             string          `json:"server"`
 	ServerPort         uint16          `json:"server_port"`
 	Key                string          `json:"key"`
+	ServerKey          string          `json:"server_key,omitempty"`
+	UDPMode            string          `json:"udp_mode,omitempty"`
+	Conns              int             `json:"conns,omitempty"`
+	HTTPHT             HTTPHTOptions   `json:"httpht,omitempty"`
+	PaddingRate        float64         `json:"padding_rate,omitempty"`
 	AEADMethod         string          `json:"aead,omitempty"`
-	PaddingMin         *int            `json:"padding_min,omitempty"`
-	PaddingMax         *int            `json:"padding_max,omitempty"`
 	ASCII              string          `json:"ascii,omitempty"`
-	CustomTable        string          `json:"custom_table,omitempty"`
 	CustomTables       []string        `json:"custom_tables,omitempty"`
 	EnablePureDownlink *bool           `json:"enable_pure_downlink,omitempty"`
 	Multiplex          string          `json:"multiplex,omitempty"`
-	DisableHTTPMask    bool            `json:"disable_http_mask,omitempty"`
-	HTTPMaskMode       string          `json:"http_mask_mode,omitempty"`
-	HTTPMaskMultiplex  string          `json:"http_mask_multiplex,omitempty"`
-	HTTPMaskPathRoot   string          `json:"http_mask_path_root,omitempty"`
-	HTTPMaskTLS        bool            `json:"http_mask_tls,omitempty"`
-	HTTPMaskHost       string          `json:"http_mask_host,omitempty"`
-	HTTPMaskStrategy   string          `json:"http_mask_strategy,omitempty"`
 	HTTPMask           HTTPMaskOptions `json:"httpmask,omitempty"`
 	Reverse            ReverseOptions  `json:"reverse,omitempty"`
-}
-
-// UnmarshalJSON keeps sudoku-sing-box semantics: a non-null `httpmask` object
-// replaces the flat http_mask_* fields; otherwise a top-level `path_root` is a
-// legacy spelling of http_mask_path_root.
-func (o *OutboundOptions) UnmarshalJSON(data []byte) error {
-	type alias OutboundOptions
-	if err := json.Unmarshal(data, (*alias)(o)); err != nil {
-		return err
-	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
-		return err
-	}
-	var mask HTTPMaskOptions
-	if ok, err := unmarshalOptional(object, "httpmask", &mask); err != nil {
-		return err
-	} else if ok {
-		o.DisableHTTPMask = mask.Disable
-		o.HTTPMaskMode = mask.Mode
-		o.HTTPMaskMultiplex = mask.Multiplex
-		o.HTTPMaskTLS = mask.TLS
-		o.HTTPMaskHost = mask.Host
-		o.HTTPMaskPathRoot = mask.PathRoot
-		o.HTTPMask = mask
-		return nil
-	}
-	if strings.TrimSpace(o.HTTPMaskPathRoot) == "" {
-		var pathRoot string
-		if ok, err := unmarshalOptional(object, "path_root", &pathRoot); err != nil {
-			return err
-		} else if ok {
-			o.HTTPMaskPathRoot = pathRoot
-		}
-	}
-	return nil
-}
-
-func unmarshalOptional(object map[string]json.RawMessage, key string, out any) (bool, error) {
-	raw, ok := object[key]
-	if !ok {
-		return false, nil
-	}
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return false, nil
-	}
-	return true, json.Unmarshal(raw, out)
 }
 
 func loadConfigs(path string) ([]*Config, error) {
@@ -173,6 +121,12 @@ func (c *Config) validate() error {
 	}
 	if outbound.Key == "" {
 		return errors.New("missing outbound.key")
+	}
+	if outbound.ServerKey == "" && (outbound.UDPMode != "" || outbound.Conns != 0 || outbound.HTTPHT.Enable) {
+		return errors.New("missing outbound.server_key for Sudoku v2")
+	}
+	if outbound.PaddingRate < 0 || outbound.PaddingRate > 1 {
+		return errors.New("outbound.padding_rate must be in [0, 1]")
 	}
 	// A reverse client publishes local services through the server; a SOCKS
 	// hand-off has nothing to publish, so refuse instead of dropping it.

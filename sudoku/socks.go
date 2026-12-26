@@ -11,6 +11,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
 	E "github.com/sagernet/sing/common/exceptions"
 	M "github.com/sagernet/sing/common/metadata"
@@ -19,15 +20,15 @@ import (
 )
 
 // socksServer is the loopback SOCKS4/5 inbound the core talks to: CONNECT
-// becomes a Sudoku stream, UDP ASSOCIATE a Sudoku UDP-over-TCP session.
+// becomes a Sudoku stream, UDP ASSOCIATE a datagram association.
 type socksServer struct {
 	ctx      context.Context
-	client   *client
+	client   client
 	logger   *logger
 	listener net.Listener
 }
 
-func listenSocks(ctx context.Context, address string, client *client, logger *logger) (*socksServer, error) {
+func listenSocks(ctx context.Context, address string, client client, logger *logger) (*socksServer, error) {
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", address)
 	if err != nil {
@@ -90,14 +91,15 @@ func (s *socksServer) NewConnectionEx(ctx context.Context, conn net.Conn, source
 	onClose(err)
 }
 
-// NewPacketConnectionEx serves one UDP ASSOCIATE with its own UoT session.
+// NewPacketConnectionEx serves one UDP ASSOCIATE with its own datagram stream.
 func (s *socksServer) NewPacketConnectionEx(ctx context.Context, conn N.PacketConn, source, destination M.Socksaddr, onClose N.CloseHandlerFunc) {
-	remote, err := s.client.dialUDP(ctx)
+	packetConn, err := s.client.dialUDP(ctx)
 	if err != nil {
 		s.logger.Warn("udp associate: ", err)
 		N.CloseOnHandshakeFailure(conn, onClose, err)
 		return
 	}
+	remote := &sudokuPacketConn{ExtendedPacketConn: bufio.ExtendedPacketConn{PacketConn: packetConn}}
 	s.logger.Debug("udp associate from ", source)
 	if err = N.ReportPacketConnHandshakeSuccess(conn, remote); err != nil {
 		_ = remote.Close()
@@ -110,6 +112,18 @@ func (s *socksServer) NewPacketConnectionEx(ctx context.Context, conn N.PacketCo
 		s.logger.Debug("udp relay: ", err)
 	}
 	onClose(err)
+}
+
+// Keep SOCKS domain destinations intact. ExtendedPacketConn's default
+// WritePacket converts them to IP-only net.UDPAddr values.
+type sudokuPacketConn struct {
+	bufio.ExtendedPacketConn
+}
+
+func (c *sudokuPacketConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+	defer buffer.Release()
+	_, err := c.WriteTo(buffer.Bytes(), destination)
+	return err
 }
 
 func (s *socksServer) Close() error { return s.listener.Close() }

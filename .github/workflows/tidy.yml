@@ -57,7 +57,7 @@ jobs:
         env:
           PLAN: ${{ runner.temp }}/plugin-update.json
         run: |
-          # A moved dependency patch anchor or a failing test aborts before the commit.
+          # A failing test aborts before the commit.
           for plugin in $(jq -r '.plugins[] | select(.update) | .plugin' "$PLAN"); do
             python3 scripts/build.py test --plugin "$plugin"
           done

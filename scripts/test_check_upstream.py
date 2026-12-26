@@ -12,7 +12,7 @@ import check_upstream as updater
 
 PROPERTIES = (
     '#Plugin\n'
-    'sudokuVersionName=v1.14.3-sudoku.0.5.2.0\n'
+    'sudokuVersionName=v1.19.36\n'
     'sudokuVersionCode=3\n'
     'vlessVersionName=v26.11.9-android.2\n'
     'vlessVersionCode=7\n'
@@ -32,19 +32,15 @@ class VersionTests(unittest.TestCase):
         releases += [{'tag_name': 'v26.12.1', 'prerelease': True}, {'tag_name': 'v26.12.2', 'draft': True}]
         self.assertEqual(updater.select_stable('vless', releases), 'v26.11.9')
 
-    def test_sudoku_orders_sing_box_then_sudoku_then_rebuild(self):
-        tags = ['v1.14.2-sudoku.0.5.2', 'v1.14.3-sudoku.0.5.2.0', 'v1.13.2-sudoku.0.3.3-r1',
-                'v1.14.3-sudoku.0.5.1.9', 'v1.13.0-alpha.34']
-        self.assertEqual(updater.select_stable('sudoku', [{'tag_name': tag} for tag in tags]), 'v1.14.3-sudoku.0.5.2.0')
-        self.assertLess(updater.version('sudoku', 'v1.13.2-sudoku.0.3.3'),
-                        updater.version('sudoku', 'v1.13.2-sudoku.0.3.3-r1'))
-        self.assertLess(updater.version('sudoku', 'v1.14.2-sudoku.0.5.2'),
-                        updater.version('sudoku', 'v1.14.3-sudoku.0.5.1'))
+    def test_sudoku_orders_stable_mihomo_releases(self):
+        tags = ['v1.19.9', 'v1.19.36', 'v1.14.3-sudoku.0.5.2.0', 'v1.20.0-alpha.1', 'Prerelease-Alpha']
+        self.assertEqual(updater.select_stable('sudoku', [{'tag_name': tag} for tag in tags]), 'v1.19.36')
+        self.assertLess(updater.version('sudoku', 'v1.19.36'), updater.version('sudoku', 'v1.20.0'))
 
     def test_version_names_build_one_upstream_tag(self):
         self.assertEqual(updater.upstream_tag('vless', 'v26.11.9-android.3'), 'v26.11.9')
-        self.assertEqual(updater.upstream_tag('sudoku', 'v1.14.3-sudoku.0.5.2.0-android.1'), 'v1.14.3-sudoku.0.5.2.0')
-        for plugin, name in [('vless', 'v26.11.9-android.0'), ('vless', 'v1.14.3-sudoku.0.5.2.0'), ('sudoku', 'v26.11.9'),
+        self.assertEqual(updater.upstream_tag('sudoku', 'v1.19.36-android.1'), 'v1.19.36')
+        for plugin, name in [('vless', 'v26.11.9-android.0'), ('vless', 'v1.14.3-sudoku.0.5.2.0'), ('sudoku', 'v1.19.36-alpha'),
                              ('vless', '26.11.9'), ('sudoku', '1.14.3-sudoku.0.5.2.0')]:
             with self.assertRaises(ValueError):
                 updater.upstream_tag(plugin, name)
@@ -63,19 +59,19 @@ class PlanTests(unittest.TestCase):
                              (False, 'v26.11.9-android.2', 7))
 
     def test_released_versions_come_from_asset_names(self):
-        names = assets({'sudoku': ('v1.14.3-sudoku.0.5.2.0', 3), 'vless': ('v26.11.9-android.2', 7)})
+        names = assets({'sudoku': ('v1.19.36', 3), 'vless': ('v26.11.9-android.2', 7)})
         self.assertEqual(updater.released_versions(names + ['notes.txt']),
-                         {'sudoku': ('v1.14.3-sudoku.0.5.2.0', 3), 'vless': ('v26.11.9-android.2', 7)})
+                         {'sudoku': ('v1.19.36', 3), 'vless': ('v26.11.9-android.2', 7)})
         with self.assertRaises(ValueError):
             updater.released_versions(names + [updater.asset_name('vless', 'v26.11.9', 6, 'x86')])
 
     def test_release_is_due_only_when_a_plugin_changed(self):
-        plans = [updater.plan_update('sudoku', 'v1.14.3-sudoku.0.5.2.0', 3, 'v1.14.3-sudoku.0.5.2.0'),
+        plans = [updater.plan_update('sudoku', 'v1.19.36', 3, 'v1.19.36'),
                  updater.plan_update('vless', 'v26.11.9', 7, 'v26.11.20')]
-        result = updater.compare(plans, {'sudoku': ('v1.14.3-sudoku.0.5.2.0', 3), 'vless': ('v26.11.9', 7)})
+        result = updater.compare(plans, {'sudoku': ('v1.19.36', 3), 'vless': ('v26.11.9', 7)})
         self.assertTrue(result['release'])
         self.assertEqual([p['change'] for p in result['plugins']], ['unchanged', 'updated'])
-        same = updater.compare(plans[:1], {'sudoku': ('v1.14.3-sudoku.0.5.2.0', 3)})
+        same = updater.compare(plans[:1], {'sudoku': ('v1.19.36', 3)})
         self.assertFalse(same['release'])
         first = updater.compare(plans[:1], {})
         self.assertEqual((first['release'], first['plugins'][0]['change']), (True, 'new'))
@@ -88,11 +84,11 @@ class PlanTests(unittest.TestCase):
             updater.compare([plan], {'vless': ('v26.11.9-android.2', 8)})
 
     def test_release_notes_list_versions_and_assets(self):
-        plans = [updater.plan_update('sudoku', 'v1.14.3-sudoku.0.5.2.0', 3, 'v1.14.3-sudoku.0.5.2.0'),
+        plans = [updater.plan_update('sudoku', 'v1.19.36', 3, 'v1.19.36'),
                  updater.plan_update('vless', 'v26.11.20', 8, 'v26.11.20')]
-        result = updater.compare(plans, {'sudoku': ('v1.14.3-sudoku.0.5.2.0', 3), 'vless': ('v26.11.9', 7)})
+        result = updater.compare(plans, {'sudoku': ('v1.19.36', 3), 'vless': ('v26.11.9', 7)})
         notes = updater.release_notes('202611201230', result, '202611110000', 'owner/abox-plugin')
-        self.assertIn('| sudoku-plugin | v1.14.3-sudoku.0.5.2.0 | 3 | unchanged |', notes)
+        self.assertIn('| sudoku-plugin | v1.19.36 | 3 | unchanged |', notes)
         self.assertIn('| vless-plugin | v26.11.20 | 8 | updated from v26.11.9 (7) |', notes)
         self.assertIn('compare/202611110000...202611201230', notes)
         self.assertIn('- vless-plugin_v26.11.20-8-universal.apk', notes)
@@ -111,12 +107,12 @@ class ApplyTests(unittest.TestCase):
 
     def test_current_plans_read_both_plugins(self):
         self.assertEqual([(p['plugin'], p['tag'], p['version_code']) for p in updater.current_plans(self.repo)],
-                         [('sudoku', 'v1.14.3-sudoku.0.5.2.0', 3), ('vless', 'v26.11.9', 7)])
+                         [('sudoku', 'v1.19.36', 3), ('vless', 'v26.11.9', 7)])
 
     def test_apply_updates_only_changed_plugins(self):
         plan = dict(plugins=[
-            dict(plugin='sudoku', update=True, tag='v1.14.4-sudoku.0.5.3',
-                 version_name='v1.14.4-sudoku.0.5.3', version_code=4),
+            dict(plugin='sudoku', update=True, tag='v1.19.37',
+                 version_name='v1.19.37', version_code=4),
             dict(plugin='vless', update=False, tag='v26.11.9',
                  version_name='v26.11.9-android.2', version_code=7),
         ])
@@ -124,11 +120,10 @@ class ApplyTests(unittest.TestCase):
         with patch.object(updater, 'go', lambda module_dir, *args: calls.append((module_dir.name, args))):
             updater.apply(self.repo, plan)
         self.assertEqual(calls, [
-            ('sudoku', ('mod', 'edit', '-require=github.com/sagernet/sing-box@v1.14.4-sudoku.0.5.3',
-                        '-replace=github.com/sagernet/sing-box=github.com/SUDOKU-ASCII/sudoku-sing-box@v1.14.4-sudoku.0.5.3')),
+            ('sudoku', ('mod', 'edit', '-require=github.com/metacubex/mihomo@v1.19.37')),
             ('sudoku', ('mod', 'tidy')),
         ])
-        self.assertIn('sudokuVersionName=v1.14.4-sudoku.0.5.3\nsudokuVersionCode=4\n', self.properties())
+        self.assertIn('sudokuVersionName=v1.19.37\nsudokuVersionCode=4\n', self.properties())
         self.assertIn('vlessVersionName=v26.11.9-android.2\nvlessVersionCode=7\n', self.properties())
         self.assertTrue(self.properties().endswith('kotlin.code.style=official\n'))
 

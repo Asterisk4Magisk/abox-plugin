@@ -5,104 +5,129 @@ package main
 
 import (
 	"context"
-	"errors"
 	"net"
-	"sync"
+	"strconv"
+	"strings"
 
-	sudokut "github.com/sagernet/sing-box/transport/sudoku"
+	"github.com/metacubex/mihomo/transport/sudoku"
+	"github.com/metacubex/mihomo/transport/sudoku/obfs/httpmask"
 )
 
-// client opens Sudoku streams and UDP-over-TCP sessions to one server.
-type client struct {
-	base   sudokut.ProtocolConfig
-	pool   *sudokut.HTTPMaskTransportPool
-	mux    *sudokut.MuxClient
-	logger *logger
-
-	closeOnce sync.Once
-	cancel    context.CancelFunc
-	muxDone   chan struct{}
+type client interface {
+	dialTCP(context.Context, string) (net.Conn, error)
+	dialUDP(context.Context) (net.PacketConn, error)
+	Close() error
 }
 
-func newClient(config *Config, logger *logger) (*client, error) {
-	base, err := buildProtocolConfig(&config.Outbound)
+func newClient(config *Config) (client, error) {
+	dialer := newServerDialer(config.Dial, config.ProtectPath)
+	options := &config.Outbound
+	if options.ServerKey != "" {
+		return newV2Client(options, dialer)
+	}
+	base, err := buildProtocolConfig(options)
 	if err != nil {
 		return nil, err
 	}
-	c := &client{
-		base:   base,
-		pool:   new(sudokut.HTTPMaskTransportPool),
-		logger: logger,
-	}
-	c.base.DialContext = newServerDialer(config.Dial, config.ProtectPath).DialContext
-	c.base.HTTPMaskTransportPool = c.pool
-	if c.base.SessionMuxEnabled() {
-		c.mux, err = sudokut.NewMuxClient(&c.base)
+	c := &v1Client{base: base, dialer: dialer}
+	mode := strings.ToLower(strings.TrimSpace(base.HTTPMaskMode))
+	c.tunnel = !base.DisableHTTPMask && mode != "" && mode != "legacy"
+	if c.tunnel && mode != "ws" && base.MultiplexMode() == "auto" {
+		c.pool, err = httpmask.NewTunnelClient(base.ServerAddress, httpmask.TunnelClientOptions{
+			TLSEnabled: base.HTTPMaskTLSEnabled, HostOverride: base.HTTPMaskHost, DialContext: dialer.DialContext,
+		})
 		if err != nil {
-			_ = c.pool.Close()
+			return nil, err
+		}
+	}
+	if base.SessionMuxEnabled() {
+		c.mux, err = sudoku.NewMultiplexDialer(c.handshake)
+		if err != nil {
 			return nil, err
 		}
 	}
 	return c, nil
 }
 
-// start keeps the warm mux session alive when multiplex is "on".
-func (c *client) start(ctx context.Context) {
-	if c.mux == nil {
-		return
-	}
-	ctx, c.cancel = context.WithCancel(ctx)
-	c.muxDone = make(chan struct{})
-	go func() {
-		defer close(c.muxDone)
-		ready, reported := false, false
-		c.mux.Maintain(ctx, func(err error) {
-			if err == nil {
-				if !ready {
-					c.logger.Info("mux session ready")
-				}
-				ready, reported = true, false
-				return
-			}
-			if !reported {
-				c.logger.Warn("mux session unavailable: ", err)
-			}
-			ready, reported = false, true
-		})
-	}()
+func (o *OutboundOptions) address() string {
+	return net.JoinHostPort(o.Server, strconv.Itoa(int(o.ServerPort)))
 }
 
-func (c *client) dialTCP(ctx context.Context, destination string) (net.Conn, error) {
-	if c.mux != nil {
-		return c.mux.Dial(ctx, destination)
-	}
-	config := c.base
-	config.TargetAddress = destination
-	return sudokut.Dial(ctx, &config)
+type v1Client struct {
+	base   sudoku.ProtocolConfig
+	dialer *serverDialer
+	tunnel bool
+	pool   *httpmask.TunnelClient
+	mux    *sudoku.MultiplexDialer
 }
 
-func (c *client) dialUDP(ctx context.Context) (*sudokut.UoTPacketConn, error) {
-	config := c.base
-	conn, err := sudokut.DialUDPOverTCP(ctx, &config)
+func (c *v1Client) handshake(ctx context.Context) (net.Conn, error) {
+	cfg := c.base
+	if c.tunnel {
+		// The tunnel carries the handshake, so skip the legacy HTTP header.
+		cfg.DisableHTTPMask = true
+		upgrade := func(raw net.Conn) (net.Conn, error) {
+			return sudoku.ClientHandshake(raw, &cfg)
+		}
+		if c.pool != nil {
+			conn, err := c.pool.DialTunnel(ctx, httpmask.TunnelDialOptions{
+				Mode: cfg.HTTPMaskMode, TLSEnabled: cfg.HTTPMaskTLSEnabled, HostOverride: cfg.HTTPMaskHost,
+				PathRoot: cfg.HTTPMaskPathRoot, AuthKey: sudoku.ClientAEADSeed(cfg.Key),
+				Upgrade: upgrade, DialContext: c.dialer.DialContext,
+			})
+			if err != nil {
+				c.pool.CloseIdleConnections()
+			}
+			return conn, err
+		}
+		return sudoku.DialHTTPMaskTunnel(ctx, cfg.ServerAddress, &c.base, c.dialer.DialContext, upgrade)
+	}
+	raw, err := c.dialer.DialContext(ctx, "tcp", cfg.ServerAddress)
 	if err != nil {
 		return nil, err
 	}
-	return sudokut.NewUoTPacketConn(conn), nil
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stop()
+	conn, err := sudoku.ClientHandshake(raw, &cfg)
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
-func (c *client) Close() error {
-	var err error
-	c.closeOnce.Do(func() {
-		if c.cancel != nil {
-			c.cancel()
-		}
-		if c.mux != nil {
-			err = c.mux.Close()
-		}
-		if c.muxDone != nil {
-			<-c.muxDone
-		}
-		err = errors.Join(err, c.pool.Close())
-	})
-	return err
+func (c *v1Client) dialTCP(ctx context.Context, destination string) (net.Conn, error) {
+	if c.mux != nil {
+		return c.mux.Dial(ctx, destination)
+	}
+	addr, err := sudoku.EncodeAddress(destination)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := c.handshake(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := sudoku.WriteKIPMessage(conn, sudoku.KIPTypeOpenTCP, addr); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (c *v1Client) dialUDP(ctx context.Context) (net.PacketConn, error) {
+	conn, err := c.handshake(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := sudoku.WriteKIPMessage(conn, sudoku.KIPTypeStartUoT, nil); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return sudoku.NewUoTPacketConn(conn), nil
+}
+
+func (c *v1Client) Close() error {
+	c.pool.Close()
+	return c.mux.Close()
 }

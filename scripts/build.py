@@ -3,14 +3,13 @@
 
 """Build an abox-plugin executable for Android.
 
-  python scripts/build.py vendor --plugin NAME   # vendor + patch dependencies
+  python scripts/build.py vendor --plugin NAME   # vendor dependencies
   python scripts/build.py test --plugin NAME     # vendor, then go vet/test on the host
   python scripts/build.py build --plugin NAME --out DIR [--abi ABI ...] [--version V]
 
 NAME is a Go module directory at the repository root (sudoku, vless).
 `build` writes DIR/<abi>/lib<NAME>.so for every ABI (all four by default).
-Dependencies are vendored into NAME/vendor and patched there; the Go module
-cache is never modified.
+Dependencies are vendored into NAME/vendor.
 """
 import argparse
 import os
@@ -35,37 +34,6 @@ ABIS = {
     'x86_64': ('amd64', None, 'x86_64-linux-android'),
 }
 
-# Surgical text patches on vendored sources per plugin, as (path relative to
-# the plugin's vendor directory, old, new). Each old snippet must occur
-# exactly once; a dependency bump that moves it fails the build and a human
-# re-verifies the anchor.
-PATCHES = {'sudoku': (
-    # The HTTPMask WebSocket transport dials with its own net.Dialer and
-    # ignores TunnelDialOptions.DialContext, which every other transport
-    # honours. The plugin needs it for the protect socket and the core's
-    # loopback mapping port, or WebSocket nodes loop into the VPN.
-    (
-        'github.com/sagernet/sing-box/transport/sudoku/obfs/httpmask/client_ws.go',
-        '\t\tDialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {\n'
-        '\t\t\td := dnsutil.OutboundDialer(0)\n'
-        '\t\t\tif addr == urlHost {\n'
-        '\t\t\t\taddr = dialAddr\n'
-        '\t\t\t}\n'
-        '\t\t\treturn d.DialContext(dialCtx, network, addr)\n'
-        '\t\t},\n',
-        '\t\tDialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {\n'
-        '\t\t\tif addr == urlHost {\n'
-        '\t\t\t\taddr = dialAddr\n'
-        '\t\t\t}\n'
-        '\t\t\tif opts.DialContext != nil {\n'
-        '\t\t\t\treturn opts.DialContext(dialCtx, network, addr)\n'
-        '\t\t\t}\n'
-        '\t\t\treturn dnsutil.OutboundDialer(0).DialContext(dialCtx, network, addr)\n'
-        '\t\t},\n',
-    ),
-), 'vless': ()}
-
-
 def module_dir(plugin):
     return ROOT / plugin
 
@@ -75,23 +43,8 @@ def run(command, cwd, env=None):
     subprocess.run([str(part) for part in command], cwd=cwd, env=env, check=True)
 
 
-def replace_once(text, old, new, path):
-    count = text.count(old)
-    if count != 1:
-        raise SystemExit(f'{path}: expected exactly one patch anchor, found {count}')
-    return text.replace(old, new, 1)
-
-
 def vendor(plugin):
-    module = module_dir(plugin)
-    run(['go', 'mod', 'vendor'], cwd=module)
-    for relative, old, new in PATCHES[plugin]:
-        path = module / 'vendor' / relative
-        if not path.is_file():
-            raise SystemExit(f'missing vendored file for patch: {path}')
-        text = path.read_text(encoding='utf-8')
-        path.write_text(replace_once(text, old, new, path), encoding='utf-8', newline='\n')
-        print(f'patched {path.relative_to(module)}')
+    run(['go', 'mod', 'vendor'], cwd=module_dir(plugin))
 
 
 def go_env(extra):

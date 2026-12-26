@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	sudokut "github.com/sagernet/sing-box/transport/sudoku"
+	sudokut "github.com/metacubex/mihomo/transport/sudoku"
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/protocol/socks"
 )
 
 // testServer is a minimal Sudoku server built from the same transport
-// package the sudoku-sing-box inbound uses: forward, mux and UoT sessions.
+// package the Mihomo inbound uses: forward, mux and UoT sessions.
 type testServer struct {
 	listener net.Listener
 	key      string
@@ -36,21 +36,17 @@ func startTestServer(t *testing.T, mode string) *testServer {
 	}
 	config := sudokut.DefaultConfig()
 	config.Key = publicKey
-	config.SuspiciousAction = "silent"
 	if mode == "" {
 		config.DisableHTTPMask = true
 	} else {
 		config.HTTPMaskMode = mode
 	}
-	tables, err := sudokut.NewTablesWithCustomPatterns(publicKey, "prefer_ascii", "", nil)
+	tables, err := sudokut.NewServerTablesWithCustomPatterns(publicKey, "prefer_entropy", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	config.Table = tables[0]
-	tunnel, err := sudokut.NewHTTPMaskTunnelServer(config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tunnel := sudokut.NewHTTPMaskTunnelServer(config)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -63,17 +59,42 @@ func startTestServer(t *testing.T, mode string) *testServer {
 				return
 			}
 			go func() {
-				conn, kind, target, _, _, handled, err := tunnel.HandleConnSessionAutoWithUserHash(raw)
-				if err != nil || !handled || conn == nil {
+				stream, cfg, done, err := tunnel.WrapConn(raw)
+				if err != nil {
 					_ = raw.Close()
 					return
 				}
-				switch kind {
-				case sudokut.SessionForward:
-					relayTo(conn, target)
-				case sudokut.SessionMux:
-					_ = sudokut.HandleMuxServer(conn, func(stream net.Conn, target string) { relayTo(stream, target) })
-				case sudokut.SessionUoT:
+				if done {
+					return
+				}
+				conn, meta, err := sudokut.ServerHandshake(stream, cfg)
+				if err != nil {
+					_ = stream.Close()
+					return
+				}
+				session, err := sudokut.ReadServerSession(conn, meta)
+				if err != nil {
+					_ = conn.Close()
+					return
+				}
+				switch session.Type {
+				case sudokut.SessionTypeTCP:
+					relayTo(conn, session.Target)
+				case sudokut.SessionTypeMultiplex:
+					mux, err := sudokut.AcceptMultiplexServer(conn)
+					if err != nil {
+						_ = conn.Close()
+						return
+					}
+					defer mux.Close()
+					for {
+						stream, target, err := mux.AcceptTCP()
+						if err != nil {
+							return
+						}
+						go relayTo(stream, target)
+					}
+				case sudokut.SessionTypeUoT:
 					serveUoT(sudokut.NewUoTPacketConn(conn))
 				default:
 					_ = conn.Close()
@@ -115,15 +136,13 @@ func serveUoT(conn *sudokut.UoTPacketConn) {
 			}
 		}
 	}()
+	buffer := make([]byte, 65535)
 	for {
-		packet := buf.NewPacket()
-		destination, err := conn.ReadPacket(packet)
+		n, destination, err := conn.ReadFrom(buffer)
 		if err != nil {
-			packet.Release()
 			return
 		}
-		_, _ = udp.WriteToUDP(packet.Bytes(), destination.UDPAddr())
-		packet.Release()
+		_, _ = udp.WriteTo(buffer[:n], destination)
 	}
 }
 
@@ -192,7 +211,7 @@ func startPlugin(t *testing.T, raw string) string {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	logger := newLogger(levelSilent)
-	client, err := newClient(config, logger)
+	client, err := newClient(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +219,6 @@ func startPlugin(t *testing.T, raw string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.start(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = server.serve() }()
 	t.Cleanup(func() {
@@ -302,8 +320,9 @@ func TestEndToEnd(t *testing.T) {
 		serverMode string
 		outbound   map[string]any
 	}{
-		{"plain", "", map[string]any{"disable_http_mask": true}},
-		{"legacy", "auto", map[string]any{"http_mask_mode": "legacy"}},
+		{"plain", "", map[string]any{"httpmask": map[string]any{"disable": true}}},
+		// Mihomo only consumes the legacy HTTP header in legacy server mode.
+		{"legacy", "legacy", map[string]any{"httpmask": map[string]any{"mode": "legacy"}}},
 		{"stream", "auto", map[string]any{"httpmask": map[string]any{"mode": "stream"}}},
 		{"poll", "auto", map[string]any{"httpmask": map[string]any{"mode": "poll"}}},
 		{"ws", "auto", map[string]any{"httpmask": map[string]any{"mode": "ws"}}},
@@ -345,10 +364,10 @@ func TestConnectFailureIsReported(t *testing.T) {
 	unreachable := closed.Addr().String()
 	_ = closed.Close()
 	outbound := map[string]any{
-		"server":            "127.0.0.1",
-		"server_port":       server.listener.Addr().(*net.TCPAddr).Port,
-		"key":               server.key,
-		"disable_http_mask": true,
+		"server":      "127.0.0.1",
+		"server_port": server.listener.Addr().(*net.TCPAddr).Port,
+		"key":         server.key,
+		"httpmask":    map[string]any{"disable": true},
 	}
 	socksAddress := startPlugin(t, pluginConfig(t, outbound, map[string]any{"dial": unreachable}))
 	conn, err := net.DialTimeout("tcp", socksAddress, 5*time.Second)

@@ -24,10 +24,9 @@ NUMBER = r'(?:0|[1-9]\d*)'
 ABIS = ('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64', 'universal')
 PLUGINS = {
     'sudoku': dict(
-        upstream='SUDOKU-ASCII/sudoku-sing-box',
-        module='github.com/sagernet/sing-box',
-        fork='github.com/SUDOKU-ASCII/sudoku-sing-box',
-        pattern=rf'v({NUMBER})\.({NUMBER})\.({NUMBER})-sudoku((?:\.{NUMBER})+)(?:-r([1-9]\d*))?',
+        upstream='MetaCubeX/mihomo',
+        module='github.com/metacubex/mihomo',
+        pattern=rf'v({NUMBER})\.({NUMBER})\.({NUMBER})',
     ),
     'vless': dict(
         upstream='XTLS/Xray-core',
@@ -50,11 +49,7 @@ def version(plugin, tag):
     match = re.fullmatch(PLUGINS[plugin]['pattern'], tag)
     if not match:
         raise ValueError(f'Not a {plugin} upstream tag: {tag!r}')
-    groups = match.groups()
-    numbers = tuple(map(int, groups[:3]))
-    if plugin == 'sudoku':
-        return (*numbers, tuple(map(int, groups[3][1:].split('.'))), int(groups[4] or 0))
-    return numbers
+    return tuple(map(int, match.groups()))
 
 
 def select_stable(plugin, releases):
@@ -205,9 +200,8 @@ def apply(repo, plan):
         plugin, tag = item['plugin'], item['tag']
         spec = PLUGINS[plugin]
         module_dir = repo / plugin
-        if 'fork' in spec:
-            go(module_dir, 'mod', 'edit', f'-require={spec["module"]}@{tag}',
-               f'-replace={spec["module"]}={spec["fork"]}@{tag}')
+        if plugin == 'sudoku':
+            go(module_dir, 'mod', 'edit', f'-require={spec["module"]}@{tag}')
         else:
             # Xray tags lack the /vN module suffix, so Go only accepts the tag's
             # commit and pins it as a pseudo-version.

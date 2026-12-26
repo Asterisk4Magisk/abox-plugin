@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0
 
 // Command sudoku-plugin is the AsteriskBOX protocol plugin for Sudoku
-// (https://github.com/SUDOKU-ASCII/sudoku). The core starts it with a config
+// v1 and v2 (Mihomo). The core starts it with a config
 // file, then forwards each outbound's TCP and UDP to its loopback SOCKS5
 // listener; the plugin carries them to the corresponding Sudoku server.
 package main
@@ -60,7 +60,7 @@ func run(args []string) int {
 	return 0
 }
 
-// serve binds every listener before starting the clients and their mux sessions.
+// serve binds every listener before accepting requests.
 func serve(ctx context.Context, configs []*Config) error {
 	ctx, cancel := context.WithCancel(ctx)
 	servers := make([]*socksServer, 0, len(configs))
@@ -78,7 +78,7 @@ func serve(ctx context.Context, configs []*Config) error {
 	for index, config := range configs {
 		level, _ := parseLogLevel(config.LogLevel)
 		logger := newLogger(level)
-		client, err := newClient(config, logger)
+		client, err := newClient(config)
 		if err != nil {
 			return fmt.Errorf("node %d: %w", index+1, err)
 		}
@@ -91,8 +91,7 @@ func serve(ctx context.Context, configs []*Config) error {
 	}
 	errs := make(chan error, len(servers))
 	for _, server := range servers {
-		server.client.start(ctx)
-		server.logger.Info("socks listening on ", server.Addr(), ", server ", server.client.base.ServerAddress)
+		server.logger.Info("socks listening on ", server.Addr())
 		listenerLoops.Go(func() { errs <- server.serve() })
 	}
 	select {
@@ -111,11 +110,8 @@ func printVersion() {
 	}
 	fmt.Println(info.GoVersion)
 	for _, module := range info.Deps {
-		if module.Path != "github.com/sagernet/sing-box" {
+		if module.Path != "github.com/metacubex/mihomo" {
 			continue
-		}
-		if module.Replace != nil {
-			module = module.Replace
 		}
 		fmt.Println(module.Path, module.Version)
 	}

@@ -90,7 +90,7 @@ subprojects {
         }
     }
 
-    // The executable is a Go program; scripts/build.py vendors, patches and cross-compiles it.
+    // The executable is a Go program; scripts/build.py vendors dependencies and cross-compiles it.
     val buildGoPlugin = tasks.register<Exec>("buildGoPlugin") {
         group = "build"
         description = "Cross-compile the $pluginName Go plugin executable for every ABI."
