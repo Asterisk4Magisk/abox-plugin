@@ -96,11 +96,13 @@ The plugin translates a sing-box `vless` outbound, plus AsteriskBOX's Xray exten
 | `tls.reality` (`public_key`, `short_id`, `spider_x`, `mldsa65_verify`) | `realitySettings` (`password`, `shortId`, `spiderX`, `mldsa65Verify`); fingerprint defaults to `chrome` |
 | `transport` `ws`, `grpc` (`authority`, `multi_mode`), `httpupgrade` | `websocket`, `grpc`, `httpupgrade` |
 | `transport` `xhttp`, `mkcp`, `raw` (extension types) | `xhttp`, `mkcp`, `raw` (with `http` header camouflage) |
-| `transport` `xdrive` (`service`, `remote_folder`, `secrets`, `extra`) | `xdriveSettings`. Explicit fields override `extra`. XDRIVE requires VLESS Encryption. The plugin omits `flow` and Xray enables native VLESS multiplexing automatically. |
+| `transport` `xdrive` (`service`, `endpoint`, `secrets`, `extra`) | `xdriveSettings`. Explicit fields override `extra`. XDRIVE requires VLESS Encryption. The plugin omits `flow` and Xray enables native VLESS multiplexing automatically. |
 | `xray_finalmask` (extension) | `streamSettings.finalmask`, deep-merged |
 | `xray_stream_settings` (extension) | deep-merged over the generated `streamSettings` last |
 
-For Google Drive and S3, Xray dials `server` and `server_port` unless `xray_stream_settings.address` overrides the destination. Template requests use the hosts in their URLs by default.
+XDRIVE uses `transport.endpoint` starting with v26.12.31 (versionCode 6). Reconfigure existing nodes on both peers. For [S3](https://github.com/XTLS/Xray-core/blob/v26.12.31/transport/internet/xdrive/s3.md), supply the full bucket URL and put the object prefix in `transport.extra.s3.prefix`. For [database storage](https://github.com/XTLS/Xray-core/blob/v26.12.31/transport/internet/xdrive/db.md), set `service` to `db` and use a MySQL, PostgreSQL or Redis endpoint.
+
+For Google Drive, S3 and database storage, Xray dials `server` and `server_port` unless `xray_stream_settings.address` overrides the destination. Template requests use the hosts in their URLs by default.
 
 Not supported, with an error at start:
 

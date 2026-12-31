@@ -93,7 +93,7 @@ type TransportOptions struct {
 	TTI                 int                 `json:"tti,omitempty"`
 	Seed                string              `json:"seed,omitempty"`
 	Service             string              `json:"service,omitempty"`
-	RemoteFolder        string              `json:"remote_folder,omitempty"`
+	Endpoint            string              `json:"endpoint,omitempty"`
 	Secrets             Listable            `json:"secrets,omitempty"`
 }
 

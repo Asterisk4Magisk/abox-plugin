@@ -127,7 +127,7 @@ func streamSettings(o Outbound) (map[string]any, error) {
 		}
 		mergeJSON(settings, extra)
 		putNonEmpty(settings, "service", transport.Service)
-		putNonEmpty(settings, "remoteFolder", transport.RemoteFolder)
+		putNonEmpty(settings, "endpoint", transport.Endpoint)
 		if len(transport.Secrets) > 0 {
 			settings["secrets"] = transport.Secrets
 		}
